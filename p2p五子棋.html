@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>五子棋 (P2P通用版)</title>
+    <!-- 使用 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 使用 Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- 引入 PeerJS (核心連線元件，非 Google 服務) -->
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        /* 樣式保持不變，確保最佳體驗 */
+        .board-bg {
+            background-color: #eecfa1;
+            background-image: url("data:image/svg+xml,%3Csvg width='64' height='64' viewBox='0 0 64 64' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M8 16c4.418 0 8-3.582 8-8s-3.582-8-8-8-8 3.582-8 8 3.582 8 8 8zm0-2c3.314 0 6-2.686 6-6s-2.686-6-6-6-6 2.686-6 6 2.686 6 6 6zm33.414-6l5.95-5.95L45.95.636 40 6.586 34.05.636l-1.414 1.414L38.586 8l-5.95 5.95 1.414 1.414L40 9.414l5.95 5.95 1.414-1.414L41.414 8zM40 48c4.418 0 8-3.582 8-8s-3.582-8-8-8-8 3.582-8 8 3.582 8 8 8zm0-2c3.314 0 6-2.686 6-6s-2.686-6-6-6-6 2.686-6 6 2.686 6 6 6zM9.414 40l5.95-5.95-1.414-1.414L8 38.586l-5.95-5.95L.636 34.05 6.586 40l-5.95 5.95 1.414 1.414L8 41.414l5.95 5.95 1.414-1.414L9.414 40z' fill='%23dcb386' fill-opacity='0.4' fill-rule='evenodd'/%3E%3C/svg%3E");
+            box-shadow: 5px 5px 15px rgba(0,0,0,0.3);
+        }
+        .cell { position: relative; cursor: pointer; display: flex; justify-content: center; align-items: center; -webkit-tap-highlight-color: transparent; }
+        .cell::before { content: ''; position: absolute; top: 50%; left: 0; width: 100%; height: 1px; background-color: #5c4033; z-index: 0; }
+        .cell::after { content: ''; position: absolute; top: 0; left: 50%; height: 100%; width: 1px; background-color: #5c4033; z-index: 0; }
+        .cell.top-row::after { top: 50%; height: 50%; }
+        .cell.bottom-row::after { height: 50%; }
+        .cell.left-col::before { left: 50%; width: 50%; }
+        .cell.right-col::before { width: 50%; }
+        .star-dot { position: absolute; width: 6px; height: 6px; background-color: #5c4033; border-radius: 50%; z-index: 1; pointer-events: none; }
+        .stone { width: 85%; height: 85%; border-radius: 50%; z-index: 2; position: relative; box-shadow: 2px 2px 4px rgba(0,0,0,0.4); transition: transform 0.1s ease-out; }
+        .stone.black { background: radial-gradient(circle at 30% 30%, #666, #000); }
+        .stone.white { background: radial-gradient(circle at 30% 30%, #fff, #ddd); }
+        .last-move::after { content: ''; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 30%; height: 30%; border-radius: 50%; background-color: rgba(255, 0, 0, 0.7); box-shadow: 0 0 4px rgba(255, 0, 0, 0.8); }
+        .stone.black.last-move::after { background-color: rgba(255, 255, 255, 0.8); box-shadow: 0 0 4px rgba(255, 255, 255, 1); }
+        #board { width: min(95vw, 600px); height: min(95vw, 600px); display: grid; grid-template-columns: repeat(15, 1fr); grid-template-rows: repeat(15, 1fr); padding: 10px; }
+        .loading-overlay { position: fixed; inset: 0; background: rgba(255,255,255,0.95); z-index: 100; display: flex; flex-direction: column; justify-content: center; align-items: center; font-size: 1.2rem; font-weight: bold; color: #333; }
+        .btn-disabled { opacity: 0.5; cursor: not-allowed; pointer-events: none; }
+        #chat-panel { transition: transform 0.3s ease-in-out, opacity 0.3s ease-in-out; }
+        .chat-hidden { transform: translateY(100%); opacity: 0; pointer-events: none; }
+        .chat-visible { transform: translateY(0); opacity: 1; pointer-events: auto; }
+        .msg-bubble { max-width: 85%; padding: 8px 12px; border-radius: 12px; margin-bottom: 4px; word-wrap: break-word; }
+        .msg-self { background-color: #dbeafe; color: #1e40af; align-self: flex-end; border-bottom-right-radius: 2px; }
+        .msg-other { background-color: #f3f4f6; color: #1f2937; align-self: flex-start; border-bottom-left-radius: 2px; }
+        .msg-image { max-width: 100%; border-radius: 8px; cursor: pointer; transition: opacity 0.2s; }
+        .msg-image:hover { opacity: 0.9; }
+    </style>
+</head>
+<body class="bg-amber-50 min-h-screen flex flex-col items-center justify-center font-sans select-none overflow-hidden">
+
+    <div id="loading-screen" class="loading-overlay hidden">
+        <i data-lucide="loader-2" class="w-10 h-10 animate-spin mb-4 text-amber-600"></i>
+        <span id="loading-text">處理中...</span>
+    </div>
+
+    <!-- 大廳 -->
+    <div id="lobby-screen" class="w-full max-w-md p-6 bg-white rounded-2xl shadow-xl text-center mx-4 z-10 relative">
+        <div class="flex justify-center mb-4">
+            <div class="bg-amber-800 text-white p-3 rounded-full">
+                <i data-lucide="network" class="w-8 h-8"></i>
+            </div>
+        </div>
+        <h1 class="text-2xl font-bold text-slate-800 mb-2">P2P 雙人五子棋</h1>
+        <p class="text-sm text-slate-500 mb-6">可部署於任何靜態網頁空間</p>
+        
+        <div class="space-y-6">
+            <!-- 建立房間 -->
+            <div class="p-4 bg-amber-50 rounded-xl border border-amber-100 hover:shadow-md transition">
+                <h3 class="text-lg font-bold text-amber-800 mb-1">我是房主 (黑棋)</h3>
+                <p class="text-xs text-amber-600 mb-3">系統將產生一組連線代碼</p>
+                <button id="btn-create" class="w-full py-3 bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition font-bold shadow-sm flex items-center justify-center gap-2">
+                    <i data-lucide="key" class="w-5 h-5"></i>
+                    產生房間代碼
+                </button>
+            </div>
+
+            <div class="relative flex py-2 items-center">
+                <div class="flex-grow border-t border-gray-200"></div>
+                <span class="flex-shrink-0 mx-4 text-gray-400 text-sm font-medium">或是</span>
+                <div class="flex-grow border-t border-gray-200"></div>
+            </div>
+
+            <!-- 加入房間 -->
+            <div class="p-4 bg-slate-50 rounded-xl border border-slate-200 hover:shadow-md transition">
+                <h3 class="text-lg font-bold text-slate-800 mb-1">我是挑戰者 (白棋)</h3>
+                <p class="text-xs text-slate-600 mb-3">輸入房主提供的代碼</p>
+                <div class="flex gap-2">
+                    <input type="text" id="input-room-code" placeholder="輸入代碼" 
+                        class="flex-1 px-4 py-2 border border-slate-300 bg-white rounded-lg focus:ring-2 focus:ring-amber-500 outline-none text-center font-bold text-lg uppercase">
+                    <button id="btn-join" class="px-5 py-2 bg-slate-600 text-white rounded-lg hover:bg-slate-700 transition font-bold shadow-sm whitespace-nowrap">
+                        加入
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 遊戲介面 -->
+    <div id="game-screen" class="hidden w-full flex flex-col items-center relative z-0">
+        <!-- 頂部 -->
+        <div class="w-full max-w-2xl px-4 mb-2 flex justify-between items-center">
+            <button id="btn-quit" class="flex items-center gap-1 px-3 py-2 bg-white text-red-500 text-sm font-bold rounded-lg shadow hover:bg-red-50 transition">
+                <i data-lucide="log-out" class="w-4 h-4"></i>
+                結束
+            </button>
+            
+            <div id="room-info" class="flex items-center gap-2 bg-amber-100 px-3 py-1 rounded-lg">
+                <span class="text-xs text-amber-800 font-bold">房間代碼</span>
+                <span id="display-room-code" class="text-lg font-mono font-bold text-amber-900 tracking-wider select-all">---</span>
+                <button id="btn-copy" class="p-1 hover:bg-amber-200 rounded transition" title="複製">
+                    <i data-lucide="copy" class="w-4 h-4 text-amber-800"></i>
+                </button>
+            </div>
+        </div>
+        
+        <!-- 狀態板 -->
+        <div class="w-full max-w-2xl px-2 mb-2">
+            <div class="bg-white p-3 rounded-xl shadow-md flex items-center justify-between">
+                <div class="flex flex-col items-start">
+                    <span class="text-xs text-gray-400 uppercase font-bold">You</span>
+                    <div id="player-identity" class="font-bold text-sm text-gray-800">-</div>
+                </div>
+
+                <div class="flex flex-col items-center">
+                    <div id="status-display" class="flex items-center gap-2 px-4 py-1 rounded-full bg-gray-100">
+                        <div id="current-indicator" class="w-4 h-4 rounded-full bg-black border border-gray-400"></div>
+                        <span id="status-text" class="text-sm font-bold">初始化...</span>
+                    </div>
+                </div>
+
+                 <div class="flex flex-col items-end">
+                    <span class="text-xs text-gray-400 uppercase font-bold">Ping</span>
+                    <div id="connection-quality" class="text-sm font-medium text-green-500">P2P</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="board-bg rounded-lg relative shadow-2xl touch-none" id="board-container">
+            <div id="board"></div>
+        </div>
+    </div>
+
+    <!-- 聊天按鈕 -->
+    <button id="btn-chat-toggle" class="hidden fixed bottom-6 right-6 w-14 h-14 bg-amber-600 text-white rounded-full shadow-2xl flex items-center justify-center hover:bg-amber-700 transition z-20">
+        <i data-lucide="message-circle" class="w-7 h-7"></i>
+        <span id="chat-badge" class="absolute top-0 right-0 w-4 h-4 bg-red-500 rounded-full border-2 border-white hidden"></span>
+    </button>
+
+    <!-- 聊天面板 -->
+    <div id="chat-panel" class="fixed bottom-0 right-0 w-full md:w-80 md:bottom-24 md:right-6 h-[50vh] md:h-[450px] bg-white md:rounded-2xl rounded-t-2xl shadow-2xl z-30 flex flex-col border border-gray-200 chat-hidden">
+        <div class="flex items-center justify-between px-4 py-3 bg-slate-800 text-white md:rounded-t-2xl rounded-t-2xl">
+            <div class="flex items-center gap-2">
+                <i data-lucide="message-square" class="w-4 h-4"></i>
+                <span class="font-bold">聊天室</span>
+            </div>
+            <button id="btn-chat-close" class="p-1 hover:bg-slate-700 rounded">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+        </div>
+        <div id="chat-messages" class="flex-1 overflow-y-auto p-4 flex flex-col gap-3 bg-gray-50 text-sm">
+            <div class="text-center text-gray-400 text-xs my-2">-- 連線成功，開始對話 --</div>
+        </div>
+        <div class="p-3 border-t border-gray-200 bg-white flex gap-2 md:rounded-b-2xl items-center">
+            <button id="btn-chat-file" class="p-2 text-gray-500 hover:bg-gray-100 rounded-lg transition" title="傳送圖片">
+                <i data-lucide="image" class="w-5 h-5"></i>
+            </button>
+            <input type="file" id="chat-file-input" accept="image/*" class="hidden">
+            <input type="text" id="chat-input" placeholder="輸入訊息..." class="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-amber-500 outline-none text-sm">
+            <button id="btn-chat-send" class="px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition font-bold text-sm">
+                送出
+            </button>
+        </div>
+    </div>
+
+    <!-- 獲勝彈窗 -->
+    <div id="winner-modal" class="fixed inset-0 bg-slate-900/80 flex items-center justify-center z-50 hidden backdrop-blur-sm">
+        <div class="bg-white p-8 rounded-3xl shadow-2xl text-center transform scale-100 transition-all max-w-sm w-full mx-6">
+            <div class="mb-6 relative">
+                <div class="absolute inset-0 bg-yellow-100 rounded-full transform scale-150 opacity-50 blur-xl"></div>
+                <i data-lucide="trophy" class="w-16 h-16 text-yellow-500 mx-auto relative z-10"></i>
+            </div>
+            <h2 id="winner-title" class="text-3xl font-black mb-2 text-slate-800">遊戲結束</h2>
+            <p id="winner-desc" class="text-gray-500 font-medium mb-8">-</p>
+            <button onclick="location.reload()" class="w-full px-6 py-4 bg-slate-800 text-white text-lg font-bold rounded-xl hover:bg-slate-700 transition shadow-lg flex items-center justify-center gap-2">
+                <i data-lucide="rotate-ccw" class="w-5 h-5"></i>
+                再來一局
+            </button>
+        </div>
+    </div>
+
+    <script>
+        // --- 常數與變數 ---
+        const BOARD_SIZE = 15;
+        let myPeer = null;
+        let conn = null;
+        let myId = null;
+        let myRole = null; // 'black' (Host) or 'white' (Joiner)
+        
+        let gameState = {
+            board: Array(BOARD_SIZE * BOARD_SIZE).fill(null),
+            currentPlayer: 'black',
+            winner: null,
+            lastMove: null
+        };
+
+        // UI 參考
+        const ui = {
+            loading: document.getElementById('loading-screen'),
+            loadingText: document.getElementById('loading-text'),
+            lobby: document.getElementById('lobby-screen'),
+            game: document.getElementById('game-screen'),
+            board: document.getElementById('board'),
+            roomCodeDisplay: document.getElementById('display-room-code'),
+            statusText: document.getElementById('status-text'),
+            indicator: document.getElementById('current-indicator'),
+            playerIdentity: document.getElementById('player-identity'),
+            winnerModal: document.getElementById('winner-modal'),
+            winnerTitle: document.getElementById('winner-title'),
+            winnerDesc: document.getElementById('winner-desc'),
+            chatMessages: document.getElementById('chat-messages'),
+            chatInput: document.getElementById('chat-input'),
+            chatBadge: document.getElementById('chat-badge'),
+            chatPanel: document.getElementById('chat-panel'),
+            chatFileInput: document.getElementById('chat-file-input')
+        };
+
+        lucide.createIcons();
+
+        // --- PeerJS 初始化 ---
+        // 產生一個隨機 ID
+        function generateShortId() {
+            return Math.random().toString(36).substring(2, 8).toUpperCase();
+        }
+
+        // 初始化 Peer
+        function initPeer(customId = null) {
+            return new Promise((resolve, reject) => {
+                const id = customId || generateShortId();
+                const peer = new Peer(id, {
+                    debug: 2,
+                    config: {
+                        'iceServers': [
+                            // 這裡使用 Twilio 的公共 STUN，移除 Google STUN 以確保非 Google 依賴
+                            { urls: 'stun:global.stun.twilio.com:3478' } 
+                        ]
+                    }
+                });
+
+                peer.on('open', (id) => {
+                    myId = id;
+                    console.log('My Peer ID:', id);
+                    resolve(peer);
+                });
+
+                peer.on('error', (err) => {
+                    console.error('Peer error:', err);
+                    if (err.type === 'unavailable-id') {
+                        // ID 重複，重試
+                        initPeer(null).then(resolve).catch(reject);
+                    } else {
+                        alert("連線伺服器錯誤 (PeerJS): " + err.type);
+                        reject(err);
+                    }
+                });
+            });
+        }
+
+        // --- Host 邏輯 (黑棋) ---
+        document.getElementById('btn-create').addEventListener('click', async () => {
+            showLoading("正在初始化 P2P 連線...");
+            try {
+                myPeer = await initPeer();
+                myRole = 'black';
+                enterGameUI(myId);
+                
+                // 等待連線
+                ui.statusText.textContent = "等待對手加入...";
+                
+                myPeer.on('connection', (connection) => {
+                    if (conn) { // 已經有人連了，拒絕第三者
+                        connection.close();
+                        return;
+                    }
+                    handleConnection(connection);
+                    
+                    // 連線建立後，Host 負責發送初始狀態
+                    setTimeout(() => sendData({ type: 'SYNC', state: gameState }), 500);
+                    alert("對手已加入！");
+                    updateStatusUI();
+                });
+
+            } catch (e) {
+                hideLoading();
+                alert("建立失敗，請重試");
+            } finally {
+                hideLoading();
+            }
+        });
+
+        // --- Joiner 邏輯 (白棋) ---
+        document.getElementById('btn-join').addEventListener('click', async () => {
+            const hostId = document.getElementById('input-room-code').value.trim().toUpperCase();
+            if (!hostId) return alert("請輸入代碼");
+
+            showLoading("正在搜尋房間...");
+            try {
+                // Joiner 也要有自己的 Peer ID
+                myPeer = await initPeer(); 
+                myRole = 'white';
+                
+                // 主動連線 Host
+                const connection = myPeer.connect(hostId);
+                
+                // 連線開啟
+                connection.on('open', () => {
+                    handleConnection(connection);
+                    enterGameUI(hostId);
+                    hideLoading();
+                    ui.statusText.textContent = "連線成功！";
+                });
+
+                // 如果連不上
+                setTimeout(() => {
+                    if (!conn) {
+                        hideLoading();
+                        alert("連線逾時，請確認代碼是否正確，或網路是否支援 P2P");
+                    }
+                }, 10000);
+
+            } catch (e) {
+                hideLoading();
+            }
+        });
+
+        // --- 通用連線處理 ---
+        function handleConnection(connection) {
+            conn = connection;
+            
+            conn.on('data', (data) => {
+                // 收到資料
+                console.log("Received:", data);
+                if (data.type === 'SYNC') {
+                    gameState = data.state;
+                    renderBoard();
+                    updateStatusUI();
+                } else if (data.type === 'MOVE') {
+                    makeMove(data.index, false); // false = 不發送，避免無窮迴圈
+                } else if (data.type === 'CHAT') {
+                    receiveChat(data.msg);
+                } else if (data.type === 'RESTART') {
+                    location.reload();
+                }
+            });
+
+            conn.on('close', () => {
+                alert("對方已斷線");
+                conn = null;
+                ui.statusText.textContent = "對方斷線";
+            });
+            
+            conn.on('error', (err) => {
+                console.error("Conn error:", err);
+            });
+        }
+
+        function sendData(data) {
+            if (conn && conn.open) {
+                conn.send(data);
+            }
+        }
+
+        // --- 遊戲邏輯 ---
+        
+        function enterGameUI(code) {
+            ui.lobby.classList.add('hidden');
+            ui.game.classList.remove('hidden');
+            ui.roomCodeDisplay.textContent = code;
+            
+            // 顯示聊天按鈕
+            document.getElementById('btn-chat-toggle').classList.remove('hidden');
+
+            if (myRole === 'black') {
+                ui.playerIdentity.innerHTML = `<span class="text-slate-900 bg-slate-200 px-2 py-1 rounded">我是黑棋 (先手)</span>`;
+            } else {
+                ui.playerIdentity.innerHTML = `<span class="text-slate-500 bg-white border px-2 py-1 rounded">我是白棋 (後手)</span>`;
+            }
+            
+            renderBoard();
+            updateStatusUI();
+        }
+
+        function renderBoard() {
+            ui.board.innerHTML = '';
+            for (let i = 0; i < BOARD_SIZE * BOARD_SIZE; i++) {
+                const r = Math.floor(i / BOARD_SIZE);
+                const c = i % BOARD_SIZE;
+                const cell = document.createElement('div');
+                cell.className = 'cell';
+                if (r === 0) cell.classList.add('top-row');
+                if (r === BOARD_SIZE - 1) cell.classList.add('bottom-row');
+                if (c === 0) cell.classList.add('left-col');
+                if (c === BOARD_SIZE - 1) cell.classList.add('right-col');
+
+                const starPoints = [[3, 3], [3, 11], [7, 7], [11, 3], [11, 11]];
+                if (starPoints.some(p => p[0] === r && p[1] === c)) {
+                    const star = document.createElement('span');
+                    star.className = 'star-dot';
+                    cell.appendChild(star);
+                }
+
+                const val = gameState.board[i];
+                if (val) {
+                    const stone = document.createElement('div');
+                    stone.classList.add('stone', val);
+                    if (gameState.lastMove && gameState.lastMove.row === r && gameState.lastMove.col === c) {
+                        stone.classList.add('last-move');
+                    }
+                    cell.appendChild(stone);
+                }
+                cell.onclick = () => handleCellClick(i);
+                ui.board.appendChild(cell);
+            }
+        }
+
+        function handleCellClick(index) {
+            // 檢查
+            if (!conn) return alert("尚未連線");
+            if (gameState.winner) return;
+            if (gameState.currentPlayer !== myRole) return; // 不是我的回合
+            if (gameState.board[index] !== null) return;
+
+            // 執行
+            makeMove(index, true);
+        }
+
+        function makeMove(index, isMe) {
+            const player = gameState.currentPlayer;
+            gameState.board[index] = player;
+            
+            const row = Math.floor(index / BOARD_SIZE);
+            const col = index % BOARD_SIZE;
+            gameState.lastMove = { row, col };
+
+            // 檢查勝利
+            if (checkWin(gameState.board, row, col, player)) {
+                gameState.winner = player;
+                showWinner(player);
+            } else {
+                // 換人
+                gameState.currentPlayer = player === 'black' ? 'white' : 'black';
+            }
+
+            renderBoard();
+            updateStatusUI();
+
+            if (isMe) {
+                sendData({ type: 'MOVE', index: index });
+            }
+        }
+
+        function checkWin(board, row, col, color) {
+            const directions = [[[0, 1], [0, -1]], [[1, 0], [-1, 0]], [[1, 1], [-1, -1]], [[1, -1], [-1, 1]]];
+            for (let axis of directions) {
+                let count = 1;
+                for (let dir of axis) {
+                    let r = row + dir[0], c = col + dir[1];
+                    while (r >= 0 && r < BOARD_SIZE && c >= 0 && c < BOARD_SIZE && board[r * BOARD_SIZE + c] === color) {
+                        count++;
+                        r += dir[0];
+                        c += dir[1];
+                    }
+                }
+                if (count >= 5) return true;
+            }
+            return false;
+        }
+
+        function updateStatusUI() {
+            const { currentPlayer, winner } = gameState;
+            
+            if (winner) {
+                ui.statusText.textContent = winner === 'black' ? "黑棋獲勝" : "白棋獲勝";
+                ui.indicator.className = `hidden`;
+                return;
+            }
+
+            if (!conn) {
+                ui.statusText.textContent = "等待連線...";
+                return;
+            }
+
+            if (currentPlayer === 'black') {
+                ui.statusText.textContent = "輪到黑棋";
+                ui.indicator.className = "w-4 h-4 rounded-full bg-black border border-gray-400";
+            } else {
+                ui.statusText.textContent = "輪到白棋";
+                ui.indicator.className = "w-4 h-4 rounded-full bg-white border border-gray-400";
+            }
+        }
+
+        function showWinner(winner) {
+            setTimeout(() => {
+                ui.winnerModal.classList.remove('hidden');
+                ui.winnerTitle.textContent = winner === 'black' ? "黑棋獲勝！" : "白棋獲勝！";
+                if (winner === myRole) {
+                    ui.winnerDesc.textContent = "恭喜！您贏了！";
+                    ui.winnerDesc.className = "text-green-600 font-bold mb-8";
+                } else {
+                    ui.winnerDesc.textContent = "可惜，下次再接再厲！";
+                    ui.winnerDesc.className = "text-gray-500 font-medium mb-8";
+                }
+            }, 500);
+        }
+
+        // --- 聊天功能 ---
+        let isChatOpen = false;
+        const btnChatToggle = document.getElementById('btn-chat-toggle');
+        const btnChatClose = document.getElementById('btn-chat-close');
+        const btnChatSend = document.getElementById('btn-chat-send');
+        
+        btnChatToggle.addEventListener('click', () => {
+            isChatOpen = true;
+            ui.chatPanel.classList.remove('chat-hidden');
+            ui.chatPanel.classList.add('chat-visible');
+            ui.chatBadge.classList.add('hidden');
+        });
+
+        btnChatClose.addEventListener('click', () => {
+            isChatOpen = false;
+            ui.chatPanel.classList.remove('chat-visible');
+            ui.chatPanel.classList.add('chat-hidden');
+        });
+
+        btnChatSend.addEventListener('click', () => sendChat());
+        ui.chatInput.addEventListener('keypress', (e) => { if (e.key === 'Enter') sendChat(); });
+
+        // 圖片上傳
+        document.getElementById('btn-chat-file').addEventListener('click', () => ui.chatFileInput.click());
+        ui.chatFileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            if (file.size > 500 * 1024) return alert("圖片太大 (>500KB)");
+            const reader = new FileReader();
+            reader.onload = (evt) => sendChat(evt.target.result);
+            reader.readAsDataURL(file);
+            ui.chatFileInput.value = '';
+        });
+
+        function sendChat(imgUrl = null) {
+            const text = ui.chatInput.value.trim();
+            if (!text && !imgUrl) return;
+            if (!conn) return alert("尚未連線");
+
+            const msg = {
+                sender: myRole,
+                text: text,
+                img: imgUrl,
+                time: Date.now()
+            };
+
+            renderMsg(msg, true); // 顯示自己的
+            sendData({ type: 'CHAT', msg: msg }); // 傳送
+            ui.chatInput.value = '';
+        }
+
+        function receiveChat(msg) {
+            renderMsg(msg, false);
+            if (!isChatOpen) ui.chatBadge.classList.remove('hidden');
+        }
+
+        function renderMsg(msg, isMe) {
+            const div = document.createElement('div');
+            div.className = 'flex flex-col max-w-[85%]';
+            
+            let contentHtml = '';
+            if (msg.img) {
+                contentHtml = `<img src="${msg.img}" class="msg-image shadow-sm" onclick="window.open(this.src)">`;
+            } else {
+                const escaped = new Option(msg.text).innerHTML;
+                contentHtml = `<div class="msg-bubble ${isMe ? 'msg-self' : 'msg-other'} shadow-sm">${escaped}</div>`;
+            }
+
+            if (isMe) {
+                div.className = 'self-end items-end';
+                div.innerHTML = contentHtml;
+            } else {
+                div.className = 'self-start items-start';
+                const name = msg.sender === 'black' ? '黑棋' : '白棋';
+                div.innerHTML = `<span class="text-xs text-gray-500 ml-1 mb-0.5">${name}</span>${contentHtml}`;
+            }
+            ui.chatMessages.appendChild(div);
+            ui.chatMessages.scrollTop = ui.chatMessages.scrollHeight;
+        }
+
+        // --- 工具 ---
+        function showLoading(text) {
+            ui.loadingText.textContent = text;
+            ui.loading.classList.remove('hidden');
+        }
+        function hideLoading() {
+            ui.loading.classList.add('hidden');
+        }
+
+        // 複製代碼
+        document.getElementById('btn-copy').addEventListener('click', () => {
+            navigator.clipboard.writeText(ui.roomCodeDisplay.textContent);
+            alert("已複製代碼");
+        });
+
+        document.getElementById('btn-quit').addEventListener('click', () => {
+            if (confirm("確定要離開嗎？連線將會中斷")) location.reload();
+        });
+
+    </script>
+</body>
+</html>
